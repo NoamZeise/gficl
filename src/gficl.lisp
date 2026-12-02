@@ -80,28 +80,35 @@ PRE-WINDOW-FN is called after glfw is initialised but before a window is created
 		   *active-objects*))))))
 
 (declaim (ftype (function (boolean boolean)) set-fullscreen))
-(defun set-fullscreen (bool windowed-borderless)
+(defun set-fullscreen (fullscreen? borderless?)
   (if (not (fullscreen *state*))
       (progn (setf (prev-width *state*) (window-width))
 	     (setf (prev-height *state*) (window-height))
-	     (destructuring-bind (x y) (glfw:get-window-position)
-	       (setf (prev-x *state*) x)
-	       (setf (prev-y *state*) y))))
-  (let* ((monitor (if bool (glfw:get-primary-monitor)
+	     (handler-case
+		 (destructuring-bind (x y) (glfw:get-window-position)
+		   (setf (prev-x *state*) x)
+		   (setf (prev-y *state*) y))
+	       ;; on wayland we cannot query or set window position
+	       ;; so we just ignore
+	       (simple-error (_) (declare (ignore _)) (setf (prev-x *state*) -1) (setf (prev-y *state*) -1)))))
+  (let* ((monitor (if fullscreen? (glfw:get-primary-monitor)
 		    (cffi:null-pointer)))
-	 (mode (if bool (glfw:get-video-mode monitor) nil))
-	 (x (if bool 0 (prev-x *state*)))
-	 (y (if bool 0 (prev-y *state*)))
-	 (width (if bool (getf mode '%glfw::width)
+	 (mode (if fullscreen? (glfw:get-video-mode monitor) nil))
+	 (x (if fullscreen? 0 (prev-x *state*)))
+	 (y (if fullscreen? 0 (prev-y *state*)))
+	 (width (if fullscreen? (getf mode '%glfw::width)
 		  (prev-width *state*)))
-	 (height (if bool (getf mode '%glfw::height)
+	 (height (if fullscreen? (getf mode '%glfw::height)
 		   (prev-height *state*)))
-	 (refresh (if bool (getf mode '%glfw::refresh-rate) 0)))
+	 (refresh (if fullscreen? (getf mode '%glfw::refresh-rate) 0)))
     (%glfw:set-window-monitor
      glfw:*window*
-     (if windowed-borderless (cffi:null-pointer) monitor)
+     (if borderless? (cffi:null-pointer) monitor)
      x y width height refresh)
-    (setf (fullscreen *state*) bool)))
+    ;; if on wayland, need to manuall call resize function
+    (if (= (prev-y *state*) -1)
+	(resize-callback-fn width height))
+    (setf (fullscreen *state*) fullscreen?)))
 
 ;;; ------------- GLFW CALLBACKS -----------------
 
@@ -125,10 +132,14 @@ PRE-WINDOW-FN is called after glfw is initialised but before a window is created
   (declare (ignore window mod-keys))
   (update-mouse-buttons (render-input *state*) button action))
 
-(glfw:def-window-size-callback resize-callback (window w h)
-  (declare (ignore window))
+(defun resize-callback-fn (w h)
   (setf (win-width *state*) w)
   (setf (win-height *state*) h)
   (gl:viewport 0 0 w h)
+  ;; now run user-supplied resize
   (if (not (or (= w 0) (= h 0)))
       (funcall (resize-fn *state*) w h)))
+
+(glfw:def-window-size-callback resize-callback (window w h)
+  (declare (ignore window))
+  (resize-callback-fn w h))
